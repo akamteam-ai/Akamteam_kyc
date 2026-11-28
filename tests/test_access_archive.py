@@ -36,6 +36,32 @@ def gated(monkeypatch):
     get_settings.cache_clear()
 
 
+def test_swagger_knows_the_access_code_header(gated):
+    schema = gated.get("/openapi.json").json()
+    assert gated.get("/docs").status_code == 200  # the docs themselves need no code
+    assert schema["components"]["securitySchemes"]["AccessCode"] == {
+        "type": "apiKey", "in": "header", "name": "X-Access-Code",
+        "description": "The access code you were given. Needed on every /v1 request.",
+    }
+    assert schema["paths"]["/v1/ocr/document"]["post"]["security"] == [{"AccessCode": []}]
+    assert "security" not in schema["paths"]["/health"]["get"]
+
+
+def test_every_endpoint_is_explained_in_swagger(gated):
+    from kyc.api.openapi_docs import OPS
+
+    schema = gated.get("/openapi.json").json()
+    endpoints = {(m, p) for p, ops in schema["paths"].items() for m in ops}
+    assert endpoints == set(OPS)  # a new endpoint needs its texts; a removed one loses them
+    ocr = schema["paths"]["/v1/ocr/document"]["post"]
+    assert set(ocr["responses"]["200"]["content"]["application/json"]["examples"]) >= {"Iranian card"}
+    assert ocr["responses"]["401"]["content"]["application/json"]["example"]["error"] == "access_denied"
+    body = ocr["requestBody"]["content"]["multipart/form-data"]["schema"]["$ref"].split("/")[-1]
+    profile = schema["components"]["schemas"][body]["properties"]["profile"]
+    assert profile["enum"] == ["ir_national_card_front", "iq_national_card_front"]
+    assert profile["default"] == "ir_national_card_front"
+
+
 def test_v1_needs_a_valid_code(gated):
     assert gated.get("/v1/access/whoami").status_code == 401
     assert gated.get("/v1/access/whoami", headers={"X-Access-Code": "wrong"}).status_code == 401

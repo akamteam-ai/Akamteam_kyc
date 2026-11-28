@@ -15,7 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from kyc.api import access, pages
+from kyc.api import access, openapi_docs, pages
 from kyc.core.config import get_settings
 from kyc.core.errors import KycError
 from kyc.modules.antispoof.router import router as antispoof_router
@@ -39,6 +39,10 @@ def create_app() -> FastAPI:
             "Identity verification services: document OCR, face quality, face matching, "
             "liveness, anti-spoofing and AI forensics."
         ),
+        # Swagger keeps the access code across page reloads and shows how
+        # long each call took; sections start folded so the list is short.
+        swagger_ui_parameters={"persistAuthorization": True, "displayRequestDuration": True,
+                               "docExpansion": "list", "defaultModelsExpandDepth": 0},
     )
 
     # Empty origins means same-origin only. The prototypes this replaces all
@@ -79,6 +83,7 @@ def create_app() -> FastAPI:
         from kyc.api.dev import router as dev_router
 
         app.include_router(dev_router)
+    openapi_docs.install(app)
     return app
 
 

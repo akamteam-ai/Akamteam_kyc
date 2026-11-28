@@ -47,9 +47,35 @@ def install(app, settings: Settings) -> None:
             request.state.customer = customer
         return await call_next(request)
 
+    _document(app)
+
     @app.get("/v1/access/whoami", tags=["ops"], summary="Which customer this access code belongs to")
     def whoami(request: Request) -> dict:
         return {"customer": request.state.customer}
+
+
+def _document(app) -> None:
+    """Declare the header in the OpenAPI schema, so Swagger (/docs) shows an
+    Authorize button and sends the code with "Try it out". The middleware
+    above is what enforces it; this only describes it."""
+    build = app.openapi
+
+    def openapi() -> dict:
+        if app.openapi_schema:
+            return app.openapi_schema
+        schema = build()
+        schema.setdefault("components", {}).setdefault("securitySchemes", {})["AccessCode"] = {
+            "type": "apiKey", "in": "header", "name": HEADER,
+            "description": "The access code you were given. Needed on every /v1 request.",
+        }
+        for path, operations in schema.get("paths", {}).items():
+            if path.startswith("/v1/"):
+                for operation in operations.values():
+                    operation["security"] = [{"AccessCode": []}]
+        app.openapi_schema = schema
+        return schema
+
+    app.openapi = openapi
 
 
 def current_customer(request: Request) -> str:
