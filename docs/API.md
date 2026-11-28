@@ -1,5 +1,7 @@
 # Akam KYC API
 
+[نسخهٔ فارسی](API.fa.md)
+
 Identity verification over HTTP: read an ID card, take a guided selfie, check
 that the person is live and is the person on the card, and get one verdict.
 
