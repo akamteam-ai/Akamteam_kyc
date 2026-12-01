@@ -69,6 +69,10 @@ class Case:
     face_match: ModuleResult | None = None
     face_match_for: tuple[str, str] | None = None
     verdict: dict | None = None
+    # The selfie the verdict was given on, and the subject it was enrolled
+    # as for re-verification (spec 08) - one case, one subject.
+    capture_id: str | None = None
+    enrolled_as: str | None = None
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
 
@@ -260,6 +264,7 @@ class CaseService:
                              "liveness": case.liveness_attempts},
                 "decided_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
+            case.capture_id = capture_id
             case.verdict["archived"] = self._archive(case, capture_id)
             case.portrait_b64 = None  # not needed after the verdict
             case.card_bytes = None
@@ -284,6 +289,26 @@ class CaseService:
         except Exception:  # noqa: BLE001 - the verdict stands even if storage fails
             logger.exception("archiving case %s failed", case.case_id)
             return False
+
+    def enroll(self, case_id: str, subject_ref: str, enroll, *, customer: str | None = None) -> dict:
+        """Hand an approved case's selfie to re-verification (spec 08).
+        `enroll(customer, subject_ref, case_id=, capture_id=, policy_version=)`
+        stores it. Only `approved` - a case a human still has to look at, or
+        one that was rejected, must never become someone's reference face."""
+        case = self.get(case_id, customer)
+        with case.lock:
+            if case.verdict is None:
+                raise CaseConflict("Finalize the case first", code="case_not_finalized")
+            if case.verdict["verdict"] != "approved":
+                raise CaseConflict("Only an approved case can be enrolled", code="case_not_approved",
+                                   details={"verdict": case.verdict["verdict"]})
+            if case.enrolled_as is not None and case.enrolled_as != subject_ref:
+                # One face, two accounts: not something to do silently.
+                raise CaseConflict("This case is already enrolled as another subject", code="case_already_enrolled")
+            out = enroll(case.customer, subject_ref, case_id=case.case_id, capture_id=case.capture_id,
+                         policy_version=case.verdict["policy_version"])
+            case.enrolled_as = subject_ref
+            return out
 
     @staticmethod
     def _run(call, not_finished=UNAVAILABLE):

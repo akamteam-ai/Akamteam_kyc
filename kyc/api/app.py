@@ -25,6 +25,7 @@ from kyc.modules.forensics.router import router as forensics_router
 from kyc.modules.liveness.router import router as liveness_router
 from kyc.modules.ocr.router import router as ocr_router
 from kyc.modules.orchestrator.router import router as cases_router
+from kyc.modules.reverify.router import router as reverify_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("kyc")
@@ -57,7 +58,7 @@ def create_app() -> FastAPI:
             CORSMiddleware,
             allow_origins=settings.cors_origins,
             allow_credentials=True,
-            allow_methods=["GET", "POST"],
+            allow_methods=["GET", "POST", "DELETE"],
             allow_headers=["*"],
         )
 
@@ -69,7 +70,8 @@ def create_app() -> FastAPI:
 
     @app.get("/health", tags=["ops"])
     def health() -> dict:
-        return {"status": "ok", "modules": ["ocr", "face_quality", "face_match", "antispoof", "liveness", "cases"]}
+        return {"status": "ok", "modules": ["ocr", "face_quality", "face_match", "antispoof", "liveness", "cases",
+                                     "reverify"]}
 
     app.include_router(ocr_router)
     app.include_router(face_capture_router)
@@ -78,6 +80,7 @@ def create_app() -> FastAPI:
     app.include_router(liveness_router)
     app.include_router(forensics_router)
     app.include_router(cases_router)
+    app.include_router(reverify_router)
     app.include_router(pages.router)
     if settings.debug:
         from kyc.api.dev import router as dev_router

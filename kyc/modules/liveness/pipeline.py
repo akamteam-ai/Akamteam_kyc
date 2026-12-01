@@ -97,7 +97,9 @@ class LivenessPipeline:
 
     # ------------------------------------------------------------------ start
 
-    def start(self, capture_id: str) -> LivenessSession:
+    def start(self, capture_id: str, task_count: int | None = None) -> LivenessSession:
+        """`task_count` overrides tasks_per_session (re-verification asks for
+        fewer tasks than a first verification)."""
         cfg = self.settings.liveness
         capture = self._capture_lookup(capture_id)
         if capture is None:
@@ -105,7 +107,8 @@ class LivenessPipeline:
         selfie = decode_image(capture.jpeg)
         face = Face(box=tuple(capture.face_box), score=1.0, kps=np.asarray(capture.kps, np.float32))
         embedding = self._model("embedder").embed(selfie, face)
-        names = self._rng.sample(cfg.task_pool, min(cfg.tasks_per_session, len(cfg.task_pool)))
+        count = task_count if task_count is not None else cfg.tasks_per_session
+        names = self._rng.sample(cfg.task_pool, max(1, min(count, len(cfg.task_pool))))
         return self.store.create(capture_id, embedding, [TaskState(n) for n in names])
 
     # ------------------------------------------------------------------ frames

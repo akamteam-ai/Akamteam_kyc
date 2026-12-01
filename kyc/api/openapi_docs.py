@@ -37,6 +37,9 @@ verdict.
 * **A verification case** (section *cases*, recommended): open a case, send the
   card photo, run the selfie and liveness from the camera, then `finalize`
   gives one verdict: `approved`, `manual_review` or `rejected`.
+* **Fast re-verification** (section *reverify*): a customer approved before
+  comes back (a withdrawal, say). Enroll the approved case once, then a short
+  selfie + one liveness move says whether it is the same person.
 * **Single checks**: call one module on its own, for example only OCR.
 
 The selfie, anti-spoof and liveness steps need a live camera stream (a phone
@@ -77,6 +80,9 @@ that takes JSON.
 TAGS = [
     {"name": "cases", "description": "**Start here for a full verification.** One case = one person: card, "
      "selfie, liveness, then one verdict. The server keeps every intermediate result."},
+    {"name": "reverify", "description": "**Fast re-verification of a customer approved before.** After an "
+     "approved case, `POST /v1/cases/{case_id}/enroll` keeps its selfie under your own `subject_ref`. Later, "
+     "a short selfie and one liveness move answer: same person or not. No similarity is ever returned."},
     {"name": "ocr", "description": "Read an ID card: the values on it (national id, names, dates), "
      "the portrait, and how sure each value is."},
     {"name": "face-capture", "description": "The guided selfie. The camera streams frames, the server says "
@@ -215,6 +221,8 @@ ERRORS = {
     413: ("payload_too_large", "Upload exceeds 12582912 bytes", None),
     422: ("image_quality", "Image is too small (150x95); the short side must be at least 200px",
           "تصویر خیلی کوچک است (150×95 پیکسل)؛ ضلع کوتاه باید دست‌کم 200 پیکسل باشد."),
+    423: ("subject_locked", "Too many failed re-verifications; an operator must unlock, or run a full verification",
+          "به‌دلیل تلاش‌های ناموفق زیاد، تأیید سریع قفل شده است"),
     503: ("model_not_available", "A model file this module needs is missing", None),
 }
 ERROR_TEXT = {
@@ -224,12 +232,35 @@ ERROR_TEXT = {
     409: "This step is already closed, or earlier steps are missing (`details.missing`).",
     413: "The file is over 12 MB.",
     422: "The photo cannot be used (too small, unreadable): show `message_fa` and ask for a new photo.",
+    423: "Too many failed re-verifications for this subject: unlock it after a look "
+         "(`POST /v1/subjects/{subject_ref}/unlock`) or run a full verification.",
     503: "A server-side problem. Try again later and tell us.",
 }
 
 SESSION_ID = {"description": "The `session_id` you got when the session was started.", "example": "s_3b9a7f10"}
 LIVENESS_ID = {"description": "The `session_id` from `POST /v1/liveness/sessions` (or `liveness_session_id` "
                "of a case).", "example": "lv_4d8e0b21"}
+SUBJECT_REF = {"description": "Your own stable id for the customer (1-128 of `A-Z a-z 0-9 . _ : @ -`). "
+               "Not a national id or a phone number. Only visible to your access code.", "example": "user-48213"}
+REVERIFY_ID = {"description": "The `reverify_id` from `POST /v1/reverify/sessions`.",
+               "example": "Rv8mQ2xZk1pL7nB3cT0aYw"}
+SUBJECT = {"subject_ref": "user-48213", "enrolled": True, "enrolled_at": "2026-11-29T10:00:05Z",
+           "case_id": "Vt3kQ9xZr2bL8mN1aP0sYw", "embedding_model": "buffalo_l_w600k_r50.onnx",
+           "reference_image_kept": True, "locked": False, "locked_at": None, "attempts": 0}
+REVERIFY_PASS = {
+    "module": "reverify", "version": "0.1.0", "decision": "pass", "score": 1.0, "reasons": [],
+    "data": {"subject_ref": "user-48213", "level": "standard", "decision_band": "match",
+             "capture_id": "cap_9f2c1e7a", "liveness_session_id": "lv_4d8e0b21",
+             "enrolled_at": "2026-11-29T10:00:05Z",
+             "steps": {"selfie": {"status": "done", "decision": "pass", "reasons": []},
+                       "antispoof": {"status": "done", "decision": "pass", "reasons": []},
+                       "liveness": {"status": "done", "decision": "pass", "reasons": []}}},
+    "elapsed_ms": 41.0,
+}
+REVERIFY_FAIL = {**REVERIFY_PASS, "decision": "fail", "score": 0.0,
+                 "reasons": [R("not_same_person", "error", "Not the person who was verified before",
+                               "این فرد با شخصی که قبلاً احراز هویت شده یکی نیست")],
+                 "data": {**REVERIFY_PASS["data"], "decision_band": "no_match"}}
 CASE_ID = {"description": "The `case_id` from `POST /v1/cases`.", "example": CASE_OPENED["case_id"]}
 CAPTURE_ID = {"description": "The selfie: `capture_id` from a finished face-capture session "
               "(`GET /v1/face-capture/sessions/{session_id}/result` → `data.capture_id`).",
@@ -284,7 +315,8 @@ OPS: dict[tuple[str, str], dict] = {
     # ---------------------------------------------------------------- ops
     ("get", "/health"): _op("Is the service up?", "No access code needed. `status` is `ok` when the "
                             "service runs.", ok={"status": "ok", "modules": ["ocr", "face_quality", "face_match",
-                                                                             "antispoof", "liveness", "cases"]},
+                                                                             "antispoof", "liveness", "cases",
+                                                                             "reverify"]},
                             errors=()),
     ("get", "/v1/access/whoami"): _op("Which customer is this access code?",
                                       "Answers the customer name the code belongs to. Use it to test the code.",
@@ -469,6 +501,62 @@ OPS: dict[tuple[str, str], dict] = {
         "Before finalize: which steps are done (`document`, `capture_session_id`, `liveness_session_id`, "
         "`attempts`). After: the verdict, as `finalize` returned it.",
         params={"case_id": CASE_ID}, ok_examples={"After finalize": CASE_VERDICT}, errors=(401, 404)),
+    ("post", "/v1/cases/{case_id}/enroll"): _op(
+        "6. Keep the selfie for fast re-verification",
+        "Only for an **approved** case, right after finalize (the selfie is held for a few minutes). "
+        "Stores that selfie under your `subject_ref`; later re-verifications compare to it. A newer "
+        "approved case for the same `subject_ref` replaces it (and clears a lock). One case can be enrolled "
+        "as one subject only.",
+        params={"case_id": CASE_ID}, body={"subject_ref": "user-48213"}, form={"subject_ref": SUBJECT_REF},
+        ok=SUBJECT, errors=(400, 401, 404, 409)),
+    # ---------------------------------------------------------------- reverify
+    ("post", "/v1/reverify/sessions"): _op(
+        "1. Start a re-verification",
+        "For a customer enrolled from an approved case. `level`: `standard` (1 liveness move) or `high` "
+        "(2 moves; large amounts, a new payout address, a new device - your risk rules decide). Returns "
+        "`capture_session_id`: take the selfie with the `face-capture` endpoints, then start liveness. "
+        "404 `not_enrolled`, 423 `subject_locked`, 409 `reference_outdated` (full verification needed).",
+        body={"subject_ref": "user-48213", "level": "standard"}, form={"subject_ref": SUBJECT_REF},
+        ok={"reverify_id": REVERIFY_ID["example"], "capture_session_id": "s_3b9a7f10", "level": "standard",
+            "liveness_tasks": 1, "expires_in_s": 300},
+        errors=(400, 401, 404, 409, 423)),
+    ("post", "/v1/reverify/sessions/{reverify_id}/liveness"): _op(
+        "2. Start liveness",
+        "No body; needs the selfie first. Returns `liveness_session_id` and the task(s): send frames to "
+        "`POST /v1/liveness/sessions/{session_id}/frames`. Once per re-verification.",
+        params={"reverify_id": REVERIFY_ID},
+        ok={"liveness_session_id": "lv_4d8e0b21", "tasks": LIVENESS_START["tasks"][:1],
+            "first_instruction_fa": LIVENESS_START["first_instruction_fa"]},
+        errors=(401, 404, 409)),
+    ("post", "/v1/reverify/sessions/{reverify_id}/finalize"): _op(
+        "3. Same person?",
+        "`pass`: the same person, live. `review`: not sure - a person should look, or fall back to another "
+        "check. `fail`: not the same person, a spoof, or a step failed; `reasons` says which. The answer "
+        "never carries the similarity. Calling it again returns the same answer. Failures are counted per "
+        "subject; too many lock it (423 on the next start).",
+        params={"reverify_id": REVERIFY_ID}, ok_examples={"Same person": REVERIFY_PASS, "Someone else": REVERIFY_FAIL},
+        errors=(401, 404, 409)),
+    ("get", "/v1/reverify/sessions/{reverify_id}"): _op(
+        "The re-verification so far",
+        "Which steps are started, and `result` once finalized.",
+        params={"reverify_id": REVERIFY_ID},
+        ok={"reverify_id": REVERIFY_ID["example"], "subject_ref": "user-48213", "level": "standard",
+            "capture_session_id": "s_3b9a7f10", "liveness_session_id": None, "result": None, "expires_in_s": 240},
+        errors=(401, 404)),
+    ("get", "/v1/subjects/{subject_ref}"): _op(
+        "Is this customer enrolled?",
+        "When and from which case, and whether re-verification is locked. Never the face or its numbers.",
+        params={"subject_ref": SUBJECT_REF}, ok=SUBJECT, errors=(400, 401, 404)),
+    ("delete", "/v1/subjects/{subject_ref}"): _op(
+        "Forget this customer's face",
+        "Deletes the stored face (account closed, consent withdrawn). Cannot be undone; the next "
+        "re-verification answers 404 `not_enrolled`.",
+        params={"subject_ref": SUBJECT_REF}, errors=(400, 401, 404)),
+    ("post", "/v1/subjects/{subject_ref}/unlock"): _op(
+        "Unlock after repeated failures",
+        "After someone on your side has looked at the failed attempts and decided they were the customer. "
+        "Clears the failure count.",
+        params={"subject_ref": SUBJECT_REF}, ok=SUBJECT, errors=(400, 401, 404)),
 }
 
 TAG_OF = {"/v1/face-quality/": "face-capture"}

@@ -8,6 +8,7 @@
                                               frames to /v1/liveness/sessions/...
     POST /v1/cases/{id}/face-match         -> card portrait vs selfie now (reused by finalize)
     POST /v1/cases/{id}/finalize           -> verdict
+    POST /v1/cases/{id}/enroll             -> keep the approved selfie for re-verification (spec 08)
     GET  /v1/cases/{id}                    -> state, or the verdict once finalized
 """
 
@@ -28,6 +29,8 @@ from kyc.modules.forensics.router import get_pipeline as forensics_pipeline
 from kyc.modules.liveness.router import get_pipeline as liveness_pipeline
 from kyc.modules.liveness.tasks import INSTRUCTIONS_EN, INSTRUCTIONS_FA
 from kyc.modules.ocr.router import get_pipeline as ocr_pipeline
+from kyc.modules.reverify.router import get_service as reverify_service
+from kyc.modules.reverify.service import ReverifyService
 
 from .archive import build_archive
 from .service import CaseService
@@ -129,6 +132,21 @@ def finalize(
     case_id: str, service: CaseService = Depends(get_service), customer: str = Depends(current_customer)
 ) -> dict:
     return service.finalize(case_id, customer=customer)
+
+
+class EnrollRequest(BaseModel):
+    subject_ref: str
+
+
+@router.post("/{case_id}/enroll", summary="Keep the approved selfie for fast re-verification")
+def enroll(
+    case_id: str,
+    payload: EnrollRequest,
+    service: CaseService = Depends(get_service),
+    reverify: ReverifyService = Depends(reverify_service),
+    customer: str = Depends(current_customer),
+) -> dict:
+    return service.enroll(case_id, payload.subject_ref, reverify.enroll, customer=customer)
 
 
 @router.get("/{case_id}", summary="Case state, or its verdict once finalized")

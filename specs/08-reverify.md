@@ -1,6 +1,7 @@
 # 08 — Re-verification ("fast KYC")
 
-Status: **up-front spec, not started** (2026-12-01). No prototype. Almost
+Status: **in progress** (2026-12-02): `kyc/modules/reverify/`, see §12.
+Originally an up-front spec (2026-12-01). No prototype. Almost
 every part already exists in 02/04/05/03; what is new is a **stored
 reference face per customer** and a short flow that compares against it.
 
@@ -276,3 +277,56 @@ subject store), `POST /v1/cases/{id}/enroll`, the persistent store.
 - **Client-side pre-check before upload?** It would save round trips, but it
   must never be trusted for the decision.
 - **Webhook on lockout,** so the client can freeze withdrawals at once?
+
+## 12. Build log (2026-12-02)
+
+Built: `kyc/modules/reverify/` (`store.py`, `service.py`, `router.py`),
+`POST /v1/cases/{id}/enroll`, `ReverifySettings` (`KYC_REVERIFY_*`),
+Swagger texts, `tests/test_reverify.py` (fake models, 19 tests).
+
+**Changes from §3–§6**
+
+| Spec said | Built | Why |
+|---|---|---|
+| One `/frames` endpoint for both phases | The client drives the capture and liveness sessions with the existing `face-capture` / `liveness` endpoints, then `POST .../liveness` and `.../finalize` - the same shape as a case | A client that already runs a case needs no new camera code; the server still holds every link |
+| `session_ttl_s` 60 | 300 | One session holds a capture and a liveness; 60 s was shorter than the two together |
+| No unlock endpoint | `POST /v1/subjects/{ref}/unlock` | Lockout without a way back sends every locked customer to full KYC; the customer's operator decides |
+| Store: Postgres | `memory` (default) or `sqlite` with every biometric value Fernet-encrypted (`KYC_REVERIFY_KEY`) | Postgres is still undecided (07 §5); sqlite is persistent on one machine and the `SubjectStore` protocol is the seam |
+
+Decisions taken while building:
+
+- **Enroll only from an `approved` case**, only with that case's own
+  selfie, and one case → one `subject_ref` (`case_already_enrolled`). The
+  selfie is held for a few minutes after finalize, so enroll right away
+  (`selfie_expired` otherwise).
+- **Re-enrolling** a `subject_ref` from a newer approved case replaces the
+  reference and clears the lock and the attempt history.
+- **Hard vs soft failures:** `not_same_person`, `spoof_detected`,
+  `spoof_during_session`, `face_changed` and `still_face_mismatch` are hard.
+  Everything else is soft. `multiple_faces` is soft: someone walking behind
+  the customer is common.
+- **One liveness per session.** A failed one is a failed attempt; it
+  cannot be retried on the same session.
+- A module that cannot run (5xx) → `review` with `module_unavailable`,
+  never `pass`, and it is not counted as a failure.
+- `score` is 1 / 0.5 / 0 for pass / review / fail. The similarity is only
+  logged server-side (R7).
+- After a model change, the kept image is re-embedded the first time the
+  subject is used.
+- `LivenessPipeline.start(capture_id, task_count=None)` takes the number of
+  tasks per call; cases are unchanged.
+
+**Not done / still open**
+
+- **Thresholds** 0.60 / 0.45 are still unmeasured (R1, R2). Nothing has
+  run on real faces yet; the suite uses fake embeddings.
+- **The rest of the open list:**
+  - no dev-page screen for re-verification;
+  - `docs/API*.md` not updated (Swagger is);
+  - no rate limit on starting sessions;
+  - attempts live in the subject record (last 200), not a separate audit
+    log.
+- **Same as every endpoint:** auth/tenants beyond access codes is a blocker
+  before any deployment (07 O5), and the legal basis for keeping the face
+  (§8.5) is still undecided.
+

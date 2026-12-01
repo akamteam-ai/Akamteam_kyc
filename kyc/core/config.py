@@ -411,6 +411,46 @@ class OrchestratorSettings(BaseSettings):
     reject_warning_codes: list[str] = Field(default_factory=list)
 
 
+class ReverifySettings(BaseSettings):
+    """Re-verification of an already approved customer ("fast KYC"): a short
+    selfie + liveness compared to the face stored when their case was
+    approved. See specs/08-reverify.md.
+
+    Thresholds are cosine similarities of buffalo_l ArcFace embeddings,
+    SELFIE vs SELFIE - much higher for the same person than card vs selfie
+    (two selfies of the tester 0.69, same session 0.69-0.99), so face match's
+    thresholds must not be reused here. PROPOSED and unmeasured: they must
+    come from phone selfies across days and from relatives (spec 08 R1/R2).
+    """
+
+    model_config = SettingsConfigDict(env_prefix="KYC_REVERIFY_", env_file=".env", extra="ignore")
+
+    embedding_model: str = "buffalo_l_w600k_r50.onnx"
+    accept_above: float = 0.60
+    review_below: float = 0.45
+    # Liveness tasks per level; the still's anti-spoof and identity on every
+    # frontal frame are on at both.
+    tasks_standard: int = 1
+    tasks_high: int = 2
+    # One session = one capture + one liveness; it needs to outlive both.
+    session_ttl_s: int = 300
+    # Lockout: "hard" failures (not the same person, spoof, face changed) and
+    # "soft" ones (timeouts, face lost) are counted separately per subject.
+    max_failures: int = 3
+    max_soft_failures: int = 10
+    failure_window_s: int = 86400
+    # After this the reference is too old: full KYC again (business / legal).
+    max_reference_age_days: int = 1095
+    # Keep the enrolled selfie (encrypted) so a new embedding model can
+    # re-embed it; off = embedding only, and a model change means re-KYC.
+    store_reference_image: bool = True
+    # memory: lost on restart (tests, demo). sqlite: a file, every biometric
+    # value encrypted with `key` (a Fernet key, set as a secret).
+    store: Literal["memory", "sqlite"] = "memory"
+    db_path: Path = REPO_ROOT / ".data" / "subjects.sqlite3"
+    key: str = ""
+
+
 class ForensicsSettings(BaseSettings):
     """Document forensics on the card photo: was it edited? See
     specs/06-ai-forensics.md.
@@ -486,6 +526,7 @@ class Settings(BaseSettings):
     liveness: LivenessSettings = Field(default_factory=LivenessSettings)
     orchestrator: OrchestratorSettings = Field(default_factory=OrchestratorSettings)
     forensics: ForensicsSettings = Field(default_factory=ForensicsSettings)
+    reverify: ReverifySettings = Field(default_factory=ReverifySettings)
 
     def model_path(self, name: str) -> Path:
         return self.models_dir / name
