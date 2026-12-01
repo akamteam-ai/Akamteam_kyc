@@ -13,6 +13,7 @@ orchestrator that combines them.
 | [05-liveness.md](05-liveness.md) | Active liveness | up-front | prototype in `phase4-liveness/` |
 | [06-ai-forensics.md](06-ai-forensics.md) | Document & selfie forensics | up-front | not started |
 | [07-orchestrator.md](07-orchestrator.md) | End-to-end verification | up-front | not started |
+| [08-reverify.md](08-reverify.md) | Re-verification of an approved customer ("fast KYC") | up-front | not started |
 
 Suggested build order: 02 → 03 → 04 → 05 → 07 → 06. Face quality gates the
 input of 03/04/05; face match is the first module the orchestrator actually
